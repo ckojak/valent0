@@ -12,6 +12,12 @@ type JsonRecord = Record<string, unknown>;
 
 const DEFAULT_API_BASE = "https://api.automation.segfy.com";
 
+// A partir de 14/12/2026 a Segfy exige que config.callback seja uma URL https
+// de servidor (antes aceitava nome de canal). O resultado da cotação é
+// enviado por POST para esta URL; a consulta via show-results continua como
+// garantia, do jeito que já estava.
+const DEFAULT_CALLBACK_URL = "https://valentseguros.com.br/api/segfy/quote-callback";
+
 let tokenCache: { token: string; expiresAt: number } | null = null;
 
 class SegfyHttpError extends Error {
@@ -393,7 +399,7 @@ async function toCalculatePayload(input: SegfyQuoteInput): Promise<JsonRecord> {
     config: {
       token: calculateToken,
       insurers,
-      callback: roomId,
+      callback: process.env.SEGFY_CALLBACK_URL?.trim() || DEFAULT_CALLBACK_URL,
       reference: roomId,
       extension_guid: extensionGuid,
       extension_version: process.env.SEGFY_EXTENSION_VERSION?.trim() || "",
@@ -684,6 +690,24 @@ export async function handleSegfyApiRequest(request: Request): Promise<Response>
 
       const payload = await callVehicleEndpoint("/api/vehicle/version/1.0/show-results", { id });
       return json({ payload });
+    }
+
+    // Callback de resultado da cotação (POST único da Segfy, ver
+    // DEFAULT_CALLBACK_URL). Só confirma o recebimento e registra os
+    // identificadores; o resultado exibido ao cliente continua vindo da
+    // consulta show-results, sem confiar neste payload.
+    if (pathname === "/api/segfy/quote-callback" && request.method === "POST") {
+      const body = await readBodyOrEmpty(request);
+      const pick = (value: unknown) =>
+        typeof value === "string" || typeof value === "number"
+          ? String(value).slice(0, 128)
+          : null;
+      console.info("[SegfyCallback] resultado recebido", {
+        guid: pick(body.guid ?? body.id),
+        reference: pick(body.reference ?? body.quotation_id),
+        status: pick(body.status),
+      });
+      return json({ ok: true });
     }
 
     return json({ error: "Rota Segfy não encontrada." }, 404);
